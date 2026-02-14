@@ -125,8 +125,15 @@ class HabitsOverlay:
         self._build_mini()
         self._build_expanded()
 
-        # Start in mini mode
+        # Lock window width so it never fluctuates between modes
+        self.root.update_idletasks()
+        expanded_w = self.root.winfo_reqwidth()
         self.expanded_frame.pack_forget()
+        self.root.update_idletasks()
+        mini_w = self.root.winfo_reqwidth()
+        self.fixed_w = max(expanded_w, mini_w)
+        self.root.minsize(self.fixed_w, 0)
+        self.root.maxsize(self.fixed_w, 10000)
 
         # Position top-right
         self.root.update_idletasks()
@@ -281,7 +288,7 @@ class HabitsOverlay:
         self.mini_emoji_labels[key].config(fg=color)
         self.mini_value_labels[key].config(text=str(count), fg=color)
 
-    # ----- Expand / collapse -----
+    # ----- Expand / collapse with animation -----
 
     def _on_enter(self, event):
         if self._collapse_id is not None:
@@ -290,8 +297,7 @@ class HabitsOverlay:
         self.root.attributes("-alpha", HOVER_ALPHA)
         if not self.expanded:
             self.expanded = True
-            self.expanded_frame.pack(fill="x", after=self.mini_frame)
-            self._reposition_after_resize()
+            self._animate_expand()
 
     def _on_leave(self, event):
         if self._collapse_id is not None:
@@ -300,19 +306,43 @@ class HabitsOverlay:
 
     def _do_collapse(self):
         self._collapse_id = None
-        self.root.attributes("-alpha", IDLE_ALPHA)
         if self.expanded:
             self.expanded = False
-            self.expanded_frame.pack_forget()
-            self._reposition_after_resize()
+            self._animate_collapse()
 
-    def _reposition_after_resize(self):
-        """Keep top-right corner anchored when switching modes."""
+    def _animate_expand(self):
+        target_h = self.expanded_frame.winfo_reqheight()
+        self.expanded_frame.pack_propagate(False)
+        self.expanded_frame.config(height=1)
+        self.expanded_frame.pack(fill="x", after=self.mini_frame)
+        self._anim_step(1, target_h, expanding=True)
+
+    def _animate_collapse(self):
+        current_h = self.expanded_frame.winfo_height()
+        self.expanded_frame.pack_propagate(False)
+        self._anim_step(current_h, 0, expanding=False)
+
+    def _anim_step(self, current_h, target_h, expanding):
+        STEP = 20
+        DELAY = 8
+
+        if expanding:
+            current_h = min(current_h + STEP, target_h)
+        else:
+            current_h = max(current_h - STEP, target_h)
+
+        self.expanded_frame.config(height=max(current_h, 1))
         self.root.update_idletasks()
-        # Anchor: keep the right edge + top edge in the same spot
-        x = self.root.winfo_x()
-        y = self.root.winfo_y()
-        self.root.geometry(f"+{x}+{y}")
+
+        if current_h != target_h:
+            self.root.after(DELAY, self._anim_step, current_h, target_h, expanding)
+        else:
+            if expanding:
+                self.expanded_frame.pack_propagate(True)
+            else:
+                self.expanded_frame.pack_forget()
+                self.expanded_frame.pack_propagate(True)
+                self.root.attributes("-alpha", IDLE_ALPHA)
 
     # ----- Actions -----
 

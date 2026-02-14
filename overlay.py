@@ -224,6 +224,23 @@ class HabitsOverlay:
         frame = tk.Frame(self.expanded_frame, bg=ROW_BG, pady=2)
         frame.pack(fill="x", padx=2, pady=1)
 
+        # Pack from right first so these appear stably during animation
+        counter = tk.Label(
+            frame, text="", bg=ROW_BG, font=("Segoe UI", 9, "bold"), width=5, anchor="e",
+        )
+        counter.pack(side="right", padx=(2, 6))
+
+        bar_w, bar_h = 80, 10
+        canvas = tk.Canvas(frame, width=bar_w, height=bar_h, bg=ROW_BG, bd=0, highlightthickness=0)
+        canvas.pack(side="right", padx=4)
+
+        label = tk.Label(
+            frame, text=f"{habit['emoji']} {habit['name']}",
+            bg=ROW_BG, fg=TEXT_COLOR, font=("Segoe UI", 9), width=11, anchor="w",
+        )
+        label.pack(side="right", padx=2)
+
+        # +/- buttons packed last from the left
         minus_btn = tk.Button(
             frame, text="\u2212", width=2, font=("Segoe UI", 9, "bold"),
             bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
@@ -237,21 +254,6 @@ class HabitsOverlay:
             command=lambda: self._change(key, 1),
         )
         plus_btn.pack(side="left", padx=(1, 4))
-
-        label = tk.Label(
-            frame, text=f"{habit['emoji']} {habit['name']}",
-            bg=ROW_BG, fg=TEXT_COLOR, font=("Segoe UI", 9), width=11, anchor="w",
-        )
-        label.pack(side="left", padx=2)
-
-        bar_w, bar_h = 80, 10
-        canvas = tk.Canvas(frame, width=bar_w, height=bar_h, bg=ROW_BG, bd=0, highlightthickness=0)
-        canvas.pack(side="left", padx=4)
-
-        counter = tk.Label(
-            frame, text="", bg=ROW_BG, font=("Segoe UI", 9, "bold"), width=5, anchor="e",
-        )
-        counter.pack(side="right", padx=(2, 6))
 
         self.row_widgets[key] = {
             "canvas": canvas, "counter": counter, "label": label,

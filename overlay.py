@@ -1,10 +1,10 @@
 """
 Habits Overlay — A lightweight Windows 10 desktop overlay for tracking daily habits.
+Mini mode: compact emoji table. Expands to full view on hover.
 """
 
 import csv
 import json
-import sys
 import threading
 import tkinter as tk
 from datetime import date
@@ -19,10 +19,7 @@ GOALS_FILE = Path(__file__).parent / "goals.csv"
 
 
 def load_habits() -> list[dict]:
-    """Load habit definitions from goals.csv.
-
-    Expected columns: key, name, emoji, goal_amount, higher_is_better
-    """
+    """Load habit definitions from goals.csv."""
     habits = []
     with open(GOALS_FILE, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
@@ -36,23 +33,24 @@ def load_habits() -> list[dict]:
             })
     return habits
 
+
 BG_COLOR = "#1e1e2e"
 ROW_BG = "#2a2a3d"
 TEXT_COLOR = "#cdd6f4"
+GREY = "#585b70"
 GREEN = "#a6e3a1"
 RED = "#f38ba8"
 BAR_BG = "#45475a"
-BAR_SEGMENTS = 8
 BUTTON_BG = "#313244"
 BUTTON_FG = "#cdd6f4"
 
-IDLE_ALPHA = 0.30
+IDLE_ALPHA = 0.85
 HOVER_ALPHA = 1.0
-WINDOW_WIDTH = 340
 
 # ---------------------------------------------------------------------------
 # Data persistence
 # ---------------------------------------------------------------------------
+
 
 def load_data() -> dict:
     if DATA_FILE.exists():
@@ -77,24 +75,39 @@ def ensure_today(data: dict, habits: list[dict]) -> dict:
     key = today_key()
     if key not in data:
         data[key] = {h["key"]: 0 for h in habits}
-        save_data(data)
     else:
-        # Add any new habits that weren't in the existing entry
         for h in habits:
             if h["key"] not in data[key]:
                 data[key][h["key"]] = 0
-        save_data(data)
+    save_data(data)
     return data
+
+
+# ---------------------------------------------------------------------------
+# Color helper
+# ---------------------------------------------------------------------------
+
+
+def habit_color(habit: dict, count: int) -> str:
+    goal = habit["goal"]
+    higher = habit["higher_is_better"]
+    if higher:
+        return GREEN if count >= goal else GREY
+    else:
+        return GREEN if count <= goal else RED
+
 
 # ---------------------------------------------------------------------------
 # Overlay application
 # ---------------------------------------------------------------------------
+
 
 class HabitsOverlay:
     def __init__(self):
         self.habits = load_habits()
         self.data = ensure_today(load_data(), self.habits)
         self.today = today_key()
+        self.expanded = False
 
         # --- root window ---
         self.root = tk.Tk()
@@ -105,59 +118,92 @@ class HabitsOverlay:
         self.root.configure(bg=BG_COLOR)
         self.root.resizable(False, False)
 
-        self._build_ui()
+        # Container for everything
+        self.outer = tk.Frame(self.root, bg=BG_COLOR)
+        self.outer.pack(padx=2, pady=2)
+
+        self._build_mini()
+        self._build_expanded()
+
+        # Start in mini mode
+        self.expanded_frame.pack_forget()
 
         # Position top-right
         self.root.update_idletasks()
         screen_w = self.root.winfo_screenwidth()
-        x = screen_w - WINDOW_WIDTH - 16
-        y = 40
-        self.root.geometry(f"+{x}+{y}")
+        x = screen_w - self.root.winfo_reqwidth() - 16
+        self.root.geometry(f"+{x}+40")
 
         # Drag state
         self._drag_x = 0
         self._drag_y = 0
 
-        # Hover opacity
-        self.root.bind("<Enter>", lambda e: self.root.attributes("-alpha", HOVER_ALPHA))
-        self.root.bind("<Leave>", lambda e: self.root.attributes("-alpha", IDLE_ALPHA))
+        # Hover expand/collapse
+        self._collapse_id = None
+        self.root.bind("<Enter>", self._on_enter)
+        self.root.bind("<Leave>", self._on_leave)
 
         # Midnight check every 30 s
         self._check_date_loop()
 
-        # Close button → hide to tray
+        # Close → tray
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
 
-        # Start tray icon in background thread
+        # Tray icon
         self.tray_icon = None
         threading.Thread(target=self._setup_tray, daemon=True).start()
 
-    # ----- UI building -----
+    # ----- Mini view (compact table) -----
 
-    def _build_ui(self):
-        # Title / grip bar
-        grip = tk.Frame(self.root, bg=BG_COLOR, cursor="fleur")
-        grip.pack(fill="x", padx=4, pady=(4, 0))
-        grip.bind("<ButtonPress-1>", self._start_drag)
-        grip.bind("<B1-Motion>", self._on_drag)
+    def _build_mini(self):
+        self.mini_frame = tk.Frame(self.outer, bg=BG_COLOR, cursor="fleur")
+        self.mini_frame.pack()
+        self.mini_frame.bind("<ButtonPress-1>", self._start_drag)
+        self.mini_frame.bind("<B1-Motion>", self._on_drag)
 
-        title_label = tk.Label(
-            grip, text=f"\u2630  Habits — {self.today}",
-            bg=BG_COLOR, fg=TEXT_COLOR, font=("Segoe UI", 9, "bold"), anchor="w",
-        )
-        title_label.pack(side="left", padx=4)
-        title_label.bind("<ButtonPress-1>", self._start_drag)
-        title_label.bind("<B1-Motion>", self._on_drag)
-        self.title_label = title_label
+        self.mini_emoji_labels = {}
+        self.mini_value_labels = {}
 
+        for i, habit in enumerate(self.habits):
+            key = habit["key"]
+            count = self.data[self.today].get(key, 0)
+            color = habit_color(habit, count)
+
+            emoji_lbl = tk.Label(
+                self.mini_frame, text=habit["emoji"],
+                bg=BG_COLOR, fg=color, font=("Segoe UI Emoji", 11),
+                padx=3,
+            )
+            emoji_lbl.grid(row=0, column=i, padx=1, pady=(2, 0))
+            emoji_lbl.bind("<ButtonPress-1>", self._start_drag)
+            emoji_lbl.bind("<B1-Motion>", self._on_drag)
+
+            val_lbl = tk.Label(
+                self.mini_frame, text=str(count),
+                bg=BG_COLOR, fg=color, font=("Segoe UI", 9, "bold"),
+                width=2,
+            )
+            val_lbl.grid(row=1, column=i, padx=1, pady=(0, 2))
+            val_lbl.bind("<ButtonPress-1>", self._start_drag)
+            val_lbl.bind("<B1-Motion>", self._on_drag)
+
+            self.mini_emoji_labels[key] = emoji_lbl
+            self.mini_value_labels[key] = val_lbl
+
+        # Close button after last emoji column
         close_btn = tk.Label(
-            grip, text="\u2715", bg=BG_COLOR, fg="#6c7086",
-            font=("Segoe UI", 11), cursor="hand2",
+            self.mini_frame, text="\u2715", bg=BG_COLOR, fg="#6c7086",
+            font=("Segoe UI", 9), cursor="hand2",
         )
-        close_btn.pack(side="right", padx=4)
-        close_btn.bind("<Button-1>", lambda e: self.hide_window())
+        close_btn.grid(row=0, column=len(self.habits), rowspan=2, padx=(2, 4))
+        close_btn.bind("<Button-1>", lambda e: self._tray_exit())
 
-        # Habit rows
+    # ----- Expanded view (full controls) -----
+
+    def _build_expanded(self):
+        self.expanded_frame = tk.Frame(self.outer, bg=BG_COLOR)
+        self.expanded_frame.pack(fill="x")
+
         self.row_widgets = {}
         for habit in self.habits:
             self._build_habit_row(habit)
@@ -168,10 +214,9 @@ class HabitsOverlay:
         higher = habit["higher_is_better"]
         count = self.data[self.today].get(key, 0)
 
-        frame = tk.Frame(self.root, bg=ROW_BG, pady=2)
-        frame.pack(fill="x", padx=4, pady=1)
+        frame = tk.Frame(self.expanded_frame, bg=ROW_BG, pady=2)
+        frame.pack(fill="x", padx=2, pady=1)
 
-        # − button
         minus_btn = tk.Button(
             frame, text="\u2212", width=2, font=("Segoe UI", 9, "bold"),
             bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
@@ -179,7 +224,6 @@ class HabitsOverlay:
         )
         minus_btn.pack(side="left", padx=(4, 1))
 
-        # + button
         plus_btn = tk.Button(
             frame, text="+", width=2, font=("Segoe UI", 9, "bold"),
             bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
@@ -187,33 +231,25 @@ class HabitsOverlay:
         )
         plus_btn.pack(side="left", padx=(1, 4))
 
-        # Emoji + name
         label = tk.Label(
             frame, text=f"{habit['emoji']} {habit['name']}",
             bg=ROW_BG, fg=TEXT_COLOR, font=("Segoe UI", 9), width=11, anchor="w",
         )
         label.pack(side="left", padx=2)
 
-        # Progress bar (canvas)
-        bar_w = 80
-        bar_h = 10
+        bar_w, bar_h = 80, 10
         canvas = tk.Canvas(frame, width=bar_w, height=bar_h, bg=ROW_BG, bd=0, highlightthickness=0)
         canvas.pack(side="left", padx=4)
 
-        # Counter label
         counter = tk.Label(
             frame, text="", bg=ROW_BG, font=("Segoe UI", 9, "bold"), width=5, anchor="e",
         )
         counter.pack(side="right", padx=(2, 6))
 
         self.row_widgets[key] = {
-            "canvas": canvas,
-            "counter": counter,
-            "label": label,
-            "goal": goal,
-            "higher_is_better": higher,
-            "bar_w": bar_w,
-            "bar_h": bar_h,
+            "canvas": canvas, "counter": counter, "label": label,
+            "goal": goal, "higher_is_better": higher,
+            "bar_w": bar_w, "bar_h": bar_h,
         }
         self._update_row(key, count)
 
@@ -222,30 +258,61 @@ class HabitsOverlay:
         goal = w["goal"]
         higher = w["higher_is_better"]
         canvas = w["canvas"]
-        bar_w = w["bar_w"]
-        bar_h = w["bar_h"]
+        bar_w, bar_h = w["bar_w"], w["bar_h"]
 
-        # Determine color
-        if higher:
-            met = count >= goal
-        else:
-            met = count <= goal
-        color = GREEN if met else RED if not higher else TEXT_COLOR
+        habit = next(h for h in self.habits if h["key"] == key)
+        color = habit_color(habit, count)
 
-        # Update counter
         w["counter"].config(text=f"{count}/{goal}", fg=color)
 
-        # Draw progress bar
         canvas.delete("all")
         canvas.create_rectangle(0, 0, bar_w, bar_h, fill=BAR_BG, outline="")
         if goal > 0:
             fill_ratio = min(count / goal, 1.0)
         else:
-            # For "lower is better" with goal 0: full bar when count is 0
             fill_ratio = 0.0 if count > 0 else 1.0
         fill_w = int(bar_w * fill_ratio)
         if fill_w > 0:
             canvas.create_rectangle(0, 0, fill_w, bar_h, fill=color, outline="")
+
+    def _update_mini(self, key: str, count: int):
+        habit = next(h for h in self.habits if h["key"] == key)
+        color = habit_color(habit, count)
+        self.mini_emoji_labels[key].config(fg=color)
+        self.mini_value_labels[key].config(text=str(count), fg=color)
+
+    # ----- Expand / collapse -----
+
+    def _on_enter(self, event):
+        if self._collapse_id is not None:
+            self.root.after_cancel(self._collapse_id)
+            self._collapse_id = None
+        self.root.attributes("-alpha", HOVER_ALPHA)
+        if not self.expanded:
+            self.expanded = True
+            self.expanded_frame.pack(fill="x", after=self.mini_frame)
+            self._reposition_after_resize()
+
+    def _on_leave(self, event):
+        if self._collapse_id is not None:
+            self.root.after_cancel(self._collapse_id)
+        self._collapse_id = self.root.after(150, self._do_collapse)
+
+    def _do_collapse(self):
+        self._collapse_id = None
+        self.root.attributes("-alpha", IDLE_ALPHA)
+        if self.expanded:
+            self.expanded = False
+            self.expanded_frame.pack_forget()
+            self._reposition_after_resize()
+
+    def _reposition_after_resize(self):
+        """Keep top-right corner anchored when switching modes."""
+        self.root.update_idletasks()
+        # Anchor: keep the right edge + top edge in the same spot
+        x = self.root.winfo_x()
+        y = self.root.winfo_y()
+        self.root.geometry(f"+{x}+{y}")
 
     # ----- Actions -----
 
@@ -257,16 +324,18 @@ class HabitsOverlay:
         self.data[self.today][key] = val
         save_data(self.data)
         self._update_row(key, val)
+        self._update_mini(key, val)
 
     def _ensure_today(self):
         current = today_key()
         if current != self.today:
             self.today = current
             self.data = ensure_today(self.data, self.habits)
-            self.title_label.config(text=f"\u2630  Habits — {self.today}")
             for habit in self.habits:
-                count = self.data[self.today].get(habit["key"], 0)
-                self._update_row(habit["key"], count)
+                key = habit["key"]
+                count = self.data[self.today].get(key, 0)
+                self._update_row(key, count)
+                self._update_mini(key, count)
 
     def _check_date_loop(self):
         self._ensure_today()
@@ -290,9 +359,8 @@ class HabitsOverlay:
             import pystray
             from PIL import Image, ImageDraw
         except ImportError:
-            return  # Run without tray if deps missing
+            return
 
-        # Create a simple icon
         img = Image.new("RGB", (64, 64), "#a6e3a1")
         draw = ImageDraw.Draw(img)
         draw.rectangle([8, 8, 56, 56], fill="#1e1e2e")

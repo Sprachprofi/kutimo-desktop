@@ -4,12 +4,12 @@ import threading
 import tkinter as tk
 
 from .config import (
-    BG_COLOR, ROW_BG, TEXT_COLOR, BAR_BG, BUTTON_BG, BUTTON_FG,
+    BG_COLOR, ROW_BG, TEXT_COLOR, RED, BAR_BG, BUTTON_BG, BUTTON_FG,
     IDLE_ALPHA, HOVER_ALPHA, FONT_FAMILY, EMOJI_FONT,
     START_X, START_Y, save_position,
     load_habits, habit_color,
 )
-from .data import load_data, save_data, today_key, ensure_today
+from .data import load_data, save_data, today_key, ensure_today, get_streak
 from .tray import setup_tray, _exit as tray_exit
 
 
@@ -21,6 +21,7 @@ class HabitsOverlay:
         self.expanded = False
         self._expand_upward = False
         self.tray_icon = None
+        self.streaks = {h["key"]: get_streak(self.data, h) for h in self.habits}
 
         # --- root window ---
         self.root = tk.Tk()
@@ -125,6 +126,8 @@ class HabitsOverlay:
     def _build_expanded(self):
         self.expanded_frame = tk.Frame(self.outer, bg=BG_COLOR)
         self.expanded_frame.pack(fill="x")
+        self.expanded_frame.bind("<ButtonPress-1>", self._start_drag)
+        self.expanded_frame.bind("<B1-Motion>", self._on_drag)
 
         self.row_widgets = {}
         for habit in self.habits:
@@ -138,22 +141,44 @@ class HabitsOverlay:
 
         frame = tk.Frame(self.expanded_frame, bg=ROW_BG, pady=2)
         frame.pack(fill="x", padx=2, pady=1)
+        frame.bind("<ButtonPress-1>", self._start_drag)
+        frame.bind("<B1-Motion>", self._on_drag)
 
         # Pack from right first so these appear stably during animation
         counter = tk.Label(
             frame, text="", bg=ROW_BG, font=(FONT_FAMILY, 9, "bold"), width=5, anchor="e",
         )
         counter.pack(side="right", padx=(2, 6))
+        counter.bind("<ButtonPress-1>", self._start_drag)
+        counter.bind("<B1-Motion>", self._on_drag)
 
         bar_w, bar_h = 80, 10
         canvas = tk.Canvas(frame, width=bar_w, height=bar_h, bg=ROW_BG, bd=0, highlightthickness=0)
         canvas.pack(side="right", padx=4)
+        canvas.bind("<ButtonPress-1>", self._start_drag)
+        canvas.bind("<B1-Motion>", self._on_drag)
+
+        streak = self.streaks.get(key, 0)
+        label_frame = tk.Frame(frame, bg=ROW_BG)
+        label_frame.pack(side="right", padx=2)
+        label_frame.bind("<ButtonPress-1>", self._start_drag)
+        label_frame.bind("<B1-Motion>", self._on_drag)
 
         label = tk.Label(
-            frame, text=f"{habit['emoji']} {habit['name']}",
-            bg=ROW_BG, fg=TEXT_COLOR, font=(FONT_FAMILY, 9), width=11, anchor="w",
+            label_frame, text=f"{habit['emoji']} {habit['name']}",
+            bg=ROW_BG, fg=TEXT_COLOR, font=(FONT_FAMILY, 9), anchor="w",
         )
-        label.pack(side="right", padx=2)
+        label.pack(side="left")
+        label.bind("<ButtonPress-1>", self._start_drag)
+        label.bind("<B1-Motion>", self._on_drag)
+
+        streak_lbl = tk.Label(
+            label_frame, text=f" \U0001F525{streak}" if streak > 0 else "",
+            bg=ROW_BG, fg=RED, font=(FONT_FAMILY, 9), anchor="w",
+        )
+        streak_lbl.pack(side="left")
+        streak_lbl.bind("<ButtonPress-1>", self._start_drag)
+        streak_lbl.bind("<B1-Motion>", self._on_drag)
 
         # +/- buttons packed last from the left
         minus_btn = tk.Button(
@@ -172,6 +197,7 @@ class HabitsOverlay:
 
         self.row_widgets[key] = {
             "canvas": canvas, "counter": counter, "label": label,
+            "streak_lbl": streak_lbl,
             "goal": goal, "higher_is_better": higher,
             "bar_w": bar_w, "bar_h": bar_h,
         }
@@ -204,6 +230,61 @@ class HabitsOverlay:
         color = habit_color(habit, count)
         self.mini_emoji_labels[key].config(fg=color)
         self.mini_value_labels[key].config(text=str(count), fg=color)
+
+    # ----- Streak helpers -----
+
+    def _update_streaks(self):
+        """Recalculate streaks and update expanded-view labels."""
+        for habit in self.habits:
+            key = habit["key"]
+            old = self.streaks.get(key, 0)
+            new = get_streak(self.data, habit)
+            self.streaks[key] = new
+            w = self.row_widgets[key]
+            w["streak_lbl"].config(text=f" \U0001F525{new}" if new > 0 else "")
+            if new > old and self._is_milestone(new):
+                self._show_toast(habit, new)
+
+    @staticmethod
+    def _is_milestone(streak: int) -> bool:
+        return streak in (3, 7, 14, 30, 100) or (streak > 0 and streak % 10 == 0)
+
+    def _show_toast(self, habit: dict, streak: int):
+        """Show a brief overlay celebrating a streak milestone."""
+        toast = tk.Toplevel(self.root)
+        toast.overrideredirect(True)
+        toast.attributes("-topmost", True)
+        try:
+            toast.attributes("-alpha", 0.95)
+        except tk.TclError:
+            pass
+
+        msg = f"\U0001F525 {habit['emoji']} {habit['name']}: {streak}-day streak!"
+        lbl = tk.Label(
+            toast, text=msg, bg="#f9e2af", fg="#1e1e2e",
+            font=(FONT_FAMILY, 12, "bold"), padx=16, pady=10,
+        )
+        lbl.pack()
+
+        toast.update_idletasks()
+        tw = toast.winfo_reqwidth()
+        th = toast.winfo_reqheight()
+        sx = self.root.winfo_screenwidth()
+        toast.geometry(f"+{(sx - tw) // 2}+{60}")
+
+        def fade_out(alpha=0.95):
+            alpha -= 0.05
+            if alpha <= 0:
+                toast.destroy()
+                return
+            try:
+                toast.attributes("-alpha", alpha)
+            except tk.TclError:
+                toast.destroy()
+                return
+            toast.after(50, fade_out, alpha)
+
+        toast.after(2000, fade_out)
 
     # ----- Helpers -----
 
@@ -298,8 +379,9 @@ class HabitsOverlay:
 
     def _change(self, key: str, delta: int):
         self._ensure_today()
+        habit = next(h for h in self.habits if h["key"] == key)
         val = self.data[self.today].get(key, 0) + delta
-        if val < 0:
+        if habit["higher_is_better"] and val < 0:
             val = 0
         self.data[self.today][key] = val
         save_data(self.data)
@@ -311,6 +393,7 @@ class HabitsOverlay:
         if current != self.today:
             self.today = current
             self.data = ensure_today(self.data, self.habits)
+            self._update_streaks()
             for habit in self.habits:
                 key = habit["key"]
                 count = self.data[self.today].get(key, 0)

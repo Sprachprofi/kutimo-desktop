@@ -1,7 +1,7 @@
 """CSV persistence for daily habit data."""
 
 import csv
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 DATA_FILE = Path(__file__).parent.parent / "habits_data.csv"
@@ -42,6 +42,26 @@ def save_data(data: dict):
 
 def today_key() -> str:
     return date.today().isoformat()
+
+
+def get_streak(data: dict, habit: dict) -> int:
+    """Count consecutive days (before today) the habit goal was met."""
+    key = habit["key"]
+    goal = habit["goal"]
+    higher = habit["higher_is_better"]
+    streak = 0
+    day = date.today() - timedelta(days=1)
+    while True:
+        d = day.isoformat()
+        if d not in data or key not in data[d]:
+            break
+        count = data[d][key]
+        met = count >= goal if higher else 0 <= count <= goal
+        if not met:
+            break
+        streak += 1
+        day -= timedelta(days=1)
+    return streak
 
 
 def ensure_today(data: dict, habits: list[dict]) -> dict:

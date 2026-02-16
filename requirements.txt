@@ -1,2 +1,5 @@
 pystray
 Pillow
+PyJWT>=2.0
+cryptography>=3.0
+requests>=2.28

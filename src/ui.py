@@ -1,6 +1,7 @@
 """Tkinter overlay window — mini and expanded views."""
 
 import threading
+import time
 import tkinter as tk
 
 from .config import (
@@ -10,6 +11,7 @@ from .config import (
     load_habits, habit_color,
 )
 from .data import load_data, save_data, today_key, ensure_today, get_streak
+from .sync import SyncManager
 from .tray import setup_tray, _exit as tray_exit
 
 
@@ -22,6 +24,7 @@ class HabitsOverlay:
         self._expand_upward = False
         self.tray_icon = None
         self.streaks = {h["key"]: get_streak(self.data, h) for h in self.habits}
+        self._last_expand_sync = 0.0
 
         # --- root window ---
         self.root = tk.Tk()
@@ -75,6 +78,10 @@ class HabitsOverlay:
 
         # Tray icon in background thread
         threading.Thread(target=setup_tray, args=(self,), daemon=True).start()
+
+        # Server sync
+        self.sync_manager = SyncManager(self)
+        self.sync_manager.start()
 
     # ----- Mini view (compact table) -----
 
@@ -132,6 +139,16 @@ class HabitsOverlay:
         self.row_widgets = {}
         for habit in self.habits:
             self._build_habit_row(habit)
+
+        # Sync button (only shown if sync is possible)
+        self.sync_btn_frame = tk.Frame(self.expanded_frame, bg=BG_COLOR)
+        self.sync_btn_frame.pack(fill="x", padx=2, pady=(2, 1))
+        self.sync_btn = tk.Button(
+            self.sync_btn_frame, text="\u21BB Sync", font=(FONT_FAMILY, 8),
+            bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
+            cursor="hand2", command=self._on_sync_click,
+        )
+        self.sync_btn.pack(side="right", padx=4)
 
     def _build_habit_row(self, habit: dict):
         key = habit["key"]
@@ -305,14 +322,33 @@ class HabitsOverlay:
         if not self.expanded:
             self.expanded = True
             self._animate_expand()
+            now = time.monotonic()
+            if now - self._last_expand_sync >= 60:
+                self._last_expand_sync = now
+                self.sync_manager.sync_now()
 
     def _on_leave(self, event):
         if self._collapse_id is not None:
             self.root.after_cancel(self._collapse_id)
-        self._collapse_id = self.root.after(150, self._do_collapse)
+        self._collapse_id = self.root.after(300, self._do_collapse)
+
+    def _mouse_inside(self) -> bool:
+        """Check if the mouse pointer is actually within the window bounds."""
+        try:
+            mx = self.root.winfo_pointerx()
+            my = self.root.winfo_pointery()
+            wx = self.root.winfo_rootx()
+            wy = self.root.winfo_rooty()
+            ww = self.root.winfo_width()
+            wh = self.root.winfo_height()
+            return wx <= mx < wx + ww and wy <= my < wy + wh
+        except tk.TclError:
+            return False
 
     def _do_collapse(self):
         self._collapse_id = None
+        if self._mouse_inside():
+            return
         if self.expanded:
             self.expanded = False
             self._animate_collapse()
@@ -381,12 +417,13 @@ class HabitsOverlay:
         self._ensure_today()
         habit = next(h for h in self.habits if h["key"] == key)
         val = self.data[self.today].get(key, 0) + delta
-        if habit["higher_is_better"] and val < 0:
+        if val < 0:
             val = 0
         self.data[self.today][key] = val
         save_data(self.data)
         self._update_row(key, val)
         self._update_mini(key, val)
+        self.sync_manager.notify_change(self.today, key)
 
     def _ensure_today(self):
         current = today_key()
@@ -423,6 +460,177 @@ class HabitsOverlay:
 
     def hide_window(self):
         self.root.withdraw()
+
+    # ----- Sync UI methods -----
+
+    def _on_sync_click(self):
+        self.sync_manager.sync_now()
+
+    def _refresh_display(self):
+        """Refresh all displayed values from self.data (called after sync merges server data)."""
+        self._ensure_today()
+        for habit in self.habits:
+            key = habit["key"]
+            count = self.data[self.today].get(key, 0)
+            self._update_row(key, count)
+            self._update_mini(key, count)
+        self._update_streaks()
+
+    def _reload_goals(self, new_goals: list[dict]):
+        """Replace habit list with server goals and rebuild UI."""
+        self.habits = new_goals
+        self.data = ensure_today(self.data, self.habits)
+        self.streaks = {h["key"]: get_streak(self.data, h) for h in self.habits}
+
+        # Rebuild mini view
+        for widget in self.mini_frame.winfo_children():
+            widget.destroy()
+        self.mini_emoji_labels = {}
+        self.mini_value_labels = {}
+        for i, habit in enumerate(self.habits):
+            key = habit["key"]
+            count = self.data[self.today].get(key, 0)
+            color = habit_color(habit, count)
+            emoji_lbl = tk.Label(
+                self.mini_frame, text=habit["emoji"],
+                bg=BG_COLOR, fg=color, font=(EMOJI_FONT, 11), padx=3,
+            )
+            emoji_lbl.grid(row=0, column=i, padx=1, pady=(2, 0))
+            emoji_lbl.bind("<ButtonPress-1>", self._start_drag)
+            emoji_lbl.bind("<B1-Motion>", self._on_drag)
+            val_lbl = tk.Label(
+                self.mini_frame, text=str(count),
+                bg=BG_COLOR, fg=color, font=(FONT_FAMILY, 9, "bold"), width=2,
+            )
+            val_lbl.grid(row=1, column=i, padx=1, pady=(0, 2))
+            val_lbl.bind("<ButtonPress-1>", self._start_drag)
+            val_lbl.bind("<B1-Motion>", self._on_drag)
+            self.mini_emoji_labels[key] = emoji_lbl
+            self.mini_value_labels[key] = val_lbl
+
+        close_btn = tk.Label(
+            self.mini_frame, text="\u2715", bg=BG_COLOR, fg="#6c7086",
+            font=(FONT_FAMILY, 9), cursor="hand2",
+        )
+        close_btn.grid(row=0, column=len(self.habits), rowspan=2, padx=(2, 4))
+        close_btn.bind("<Button-1>", lambda e: tray_exit(self))
+
+        # Rebuild expanded view
+        for widget in self.expanded_frame.winfo_children():
+            widget.destroy()
+        self.row_widgets = {}
+        for habit in self.habits:
+            self._build_habit_row(habit)
+        self.sync_btn_frame = tk.Frame(self.expanded_frame, bg=BG_COLOR)
+        self.sync_btn_frame.pack(fill="x", padx=2, pady=(2, 1))
+        self.sync_btn = tk.Button(
+            self.sync_btn_frame, text="\u21BB Sync", font=(FONT_FAMILY, 8),
+            bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
+            cursor="hand2", command=self._on_sync_click,
+        )
+        self.sync_btn.pack(side="right", padx=4)
+
+        # Recalculate fixed width
+        self.root.update_idletasks()
+
+    def _prompt_goal_change(self, server_goals: list[dict]):
+        """Show dialog when server goals have different keys than local."""
+        local_keys = {h["key"] for h in self.habits}
+        server_keys = {g["key"] for g in server_goals}
+        added = [g for g in server_goals if g["key"] not in local_keys]
+        removed = [h for h in self.habits if h["key"] not in server_keys]
+
+        dialog = tk.Toplevel(self.root)
+        dialog.overrideredirect(True)
+        dialog.attributes("-topmost", True)
+        try:
+            dialog.attributes("-alpha", 0.97)
+        except tk.TclError:
+            pass
+        dialog.configure(bg=BG_COLOR)
+
+        tk.Label(
+            dialog, text="Goals changed on server",
+            bg=BG_COLOR, fg=TEXT_COLOR, font=(FONT_FAMILY, 11, "bold"),
+        ).pack(padx=12, pady=(10, 4))
+
+        for g in added:
+            tk.Label(
+                dialog, text=f"  + {g['emoji']} {g['name']}",
+                bg=BG_COLOR, fg=habit_color({"goal": 1, "higher_is_better": True}, 1),
+                font=(FONT_FAMILY, 10), anchor="w",
+            ).pack(padx=12, fill="x")
+        for h in removed:
+            tk.Label(
+                dialog, text=f"  \u2212 {h['emoji']} {h['name']}",
+                bg=BG_COLOR, fg=RED, font=(FONT_FAMILY, 10), anchor="w",
+            ).pack(padx=12, fill="x")
+
+        btn_frame = tk.Frame(dialog, bg=BG_COLOR)
+        btn_frame.pack(padx=12, pady=(8, 10))
+
+        tk.Button(
+            btn_frame, text="Use online", font=(FONT_FAMILY, 9, "bold"),
+            bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
+            cursor="hand2", padx=10, pady=4,
+            command=lambda: self._accept_server_goals(dialog, server_goals),
+        ).pack(side="left", padx=4)
+
+        tk.Button(
+            btn_frame, text="Keep local", font=(FONT_FAMILY, 9, "bold"),
+            bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
+            cursor="hand2", padx=10, pady=4,
+            command=lambda: self._keep_local_goals(dialog),
+        ).pack(side="left", padx=4)
+
+        dialog.update_idletasks()
+        x = self.root.winfo_x()
+        y = self.root.winfo_y() + self.root.winfo_height() + 4
+        dialog.geometry(f"+{x}+{y}")
+
+    def _accept_server_goals(self, dialog: tk.Toplevel, server_goals: list[dict]):
+        dialog.destroy()
+        from .sync import save_goals_csv
+        save_goals_csv(server_goals)
+        self._reload_goals(server_goals)
+
+    def _keep_local_goals(self, dialog: tk.Toplevel):
+        dialog.destroy()
+        self.sync_manager.push_local_goals()
+
+    def _show_sync_error(self, message: str):
+        """Show a brief error toast for sync issues."""
+        toast = tk.Toplevel(self.root)
+        toast.overrideredirect(True)
+        toast.attributes("-topmost", True)
+        try:
+            toast.attributes("-alpha", 0.95)
+        except tk.TclError:
+            pass
+        lbl = tk.Label(
+            toast, text=message, bg=RED, fg="#1e1e2e",
+            font=(FONT_FAMILY, 10, "bold"), padx=16, pady=10,
+            justify="center",
+        )
+        lbl.pack()
+        toast.update_idletasks()
+        tw = toast.winfo_reqwidth()
+        sx = self.root.winfo_screenwidth()
+        toast.geometry(f"+{(sx - tw) // 2}+{60}")
+
+        def fade_out(alpha=0.95):
+            alpha -= 0.03
+            if alpha <= 0:
+                toast.destroy()
+                return
+            try:
+                toast.attributes("-alpha", alpha)
+            except tk.TclError:
+                toast.destroy()
+                return
+            toast.after(50, fade_out, alpha)
+
+        toast.after(4000, fade_out)
 
     def run(self):
         self.root.mainloop()

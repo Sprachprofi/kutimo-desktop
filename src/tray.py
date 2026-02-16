@@ -27,6 +27,8 @@ def setup_tray(overlay):
 
 def _exit(overlay):
     save_position(overlay.root.winfo_x(), overlay.root.winfo_y())
+    if hasattr(overlay, "sync_manager"):
+        overlay.sync_manager.stop()
     if overlay.tray_icon:
         overlay.tray_icon.stop()
     overlay.root.after(0, overlay.root.destroy)

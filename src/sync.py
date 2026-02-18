@@ -193,6 +193,22 @@ def push_goals(creds: dict, goals: list[dict]) -> bool:
 
 # ── Data merge helpers ───────────────────────────────────────────────
 
+def _is_seed_data(data: dict) -> bool:
+    """Seed data: empty, or a single date with all counts == 0.
+
+    Real user data has records across multiple dates or any count > 0.
+    """
+    if not data:
+        return True
+    if len(data) > 1:
+        return False
+    # Single date — check if all counts are 0
+    for day_data in data.values():
+        if any(count != 0 for count in day_data.values()):
+            return False
+    return True
+
+
 def get_changed_records(last_synced_at: str | None, data: dict, timestamps: dict) -> list[dict]:
     """Get records that changed locally since last sync."""
     changed = []
@@ -287,6 +303,20 @@ def full_sync(creds: dict, data: dict, timestamps: dict) -> dict | None:
 
     state = load_sync_state()
     last_synced_at = state.get("last_synced_at")
+
+    # First sync with real local data: stamp all unstamped records so they
+    # get sent to the server and win via last-write-wins.  This prevents a
+    # long-time local user's data from being overwritten by empty online data.
+    # Seed data (single date, all zeros) is left unstamped so the server wins
+    # — a fresh install shouldn't overwrite real online data.
+    if last_synced_at is None and not _is_seed_data(data):
+        stamp = now_iso()
+        for date_str, day_data in data.items():
+            for habit_key in day_data:
+                ts_key = f"{date_str}:{habit_key}"
+                if ts_key not in timestamps:
+                    timestamps[ts_key] = stamp
+
     changed_records = get_changed_records(last_synced_at, data, timestamps)
 
     payload = {

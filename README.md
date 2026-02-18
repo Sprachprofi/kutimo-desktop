@@ -127,3 +127,9 @@ This repository is the open-source desktop version. Kutimo is also available as:
 - **Android** — coming soon to Google Play Store
 
 The web and mobile versions are free to use. They are not open source but share the same sync server, so your habits stay in sync everywhere.
+
+## License
+
+This project is licensed under the [Creative Commons Attribution-NoDerivatives 4.0 International](https://creativecommons.org/licenses/by-nd/4.0/) license.
+
+You are free to use and modify the code for personal use. Redistribution of modified versions is not permitted.

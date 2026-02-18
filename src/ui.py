@@ -3,6 +3,7 @@
 import threading
 import time
 import tkinter as tk
+import webbrowser
 
 from .config import (
     BG_COLOR, ROW_BG, TEXT_COLOR, RED, BAR_BG, BUTTON_BG, BUTTON_FG,
@@ -36,8 +37,12 @@ class HabitsOverlay:
         self.root.resizable(False, False)
 
         # Container for everything
-        self.outer = tk.Frame(self.root, bg=BG_COLOR)
+        self.outer = tk.Frame(self.root, bg=BG_COLOR, cursor="fleur")
         self.outer.pack(padx=2, pady=2)
+        self.root.bind("<ButtonPress-1>", self._start_drag)
+        self.root.bind("<B1-Motion>", self._on_drag)
+        self.outer.bind("<ButtonPress-1>", self._start_drag)
+        self.outer.bind("<B1-Motion>", self._on_drag)
 
         self._build_mini()
         self._build_expanded()
@@ -64,6 +69,7 @@ class HabitsOverlay:
         # Drag state
         self._drag_x = 0
         self._drag_y = 0
+        self.root.bind("<ButtonRelease-1>", self._end_drag)
 
         # Hover expand/collapse
         self._collapse_id = None
@@ -452,6 +458,9 @@ class HabitsOverlay:
         y = self.root.winfo_y() + event.y - self._drag_y
         self.root.geometry(f"+{x}+{y}")
 
+    def _end_drag(self, event):
+        save_position(self.root.winfo_x(), self.root.winfo_y())
+
     # ----- Window visibility -----
 
     def show_window(self):
@@ -464,7 +473,52 @@ class HabitsOverlay:
     # ----- Sync UI methods -----
 
     def _on_sync_click(self):
+        if not self.sync_manager.enabled:
+            self._prompt_credentials()
+            return
         self.sync_manager.sync_now()
+
+    def _prompt_credentials(self):
+        """Show dialog prompting the user to get credentials from kutimo.app."""
+        dialog = tk.Toplevel(self.root)
+        dialog.overrideredirect(True)
+        dialog.attributes("-topmost", True)
+        try:
+            dialog.attributes("-alpha", 0.97)
+        except tk.TclError:
+            pass
+        dialog.configure(bg=BG_COLOR)
+
+        tk.Label(
+            dialog,
+            text="To start syncing your progress, you need\n"
+                 "to get credentials from kutimo.app.\n\n"
+                 "Do you want to go there now?",
+            bg=BG_COLOR, fg=TEXT_COLOR, font=(FONT_FAMILY, 10),
+            justify="center",
+        ).pack(padx=16, pady=(12, 8))
+
+        btn_frame = tk.Frame(dialog, bg=BG_COLOR)
+        btn_frame.pack(padx=12, pady=(4, 12))
+
+        tk.Button(
+            btn_frame, text="Yes", font=(FONT_FAMILY, 9, "bold"),
+            bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
+            cursor="hand2", padx=14, pady=4,
+            command=lambda: (dialog.destroy(), webbrowser.open("https://kutimo.app/download#credentials")),
+        ).pack(side="left", padx=4)
+
+        tk.Button(
+            btn_frame, text="No", font=(FONT_FAMILY, 9, "bold"),
+            bg=BUTTON_BG, fg=BUTTON_FG, bd=0, activebackground="#45475a",
+            cursor="hand2", padx=14, pady=4,
+            command=dialog.destroy,
+        ).pack(side="left", padx=4)
+
+        dialog.update_idletasks()
+        x = self.root.winfo_x()
+        y = self.root.winfo_y() + self.root.winfo_height() + 4
+        dialog.geometry(f"+{x}+{y}")
 
     def _refresh_display(self):
         """Refresh all displayed values from self.data (called after sync merges server data)."""

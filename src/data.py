@@ -44,24 +44,73 @@ def today_key() -> str:
     return date.today().isoformat()
 
 
+# Consecutive unlogged days that end a limit habit's streak.
+#
+# A limit habit ("No Sugar") is met by *not* doing something, so someone who is
+# sticking to it has no reason to open the widget and no row gets written for
+# that day. Ending the streak on every unlogged day makes it unreachable in
+# practice; crediting unlogged days without limit rewards walking away for
+# months. A week is the compromise: check in at least weekly and quiet days
+# count as clean, go a full week without logging and the streak restarts.
+GAP_TOLERANCE_DAYS = 7
+
+
 def get_streak(data: dict, habit: dict) -> int:
-    """Count consecutive days (before today) the habit goal was met."""
-    key = habit["key"]
-    goal = habit["goal"]
-    higher = habit["higher_is_better"]
+    """Count the current streak of days before today on which the goal was met.
+
+    Limit habits tolerate short unlogged gaps — see _limit_streak.
+    """
+    if habit["higher_is_better"]:
+        return _positive_streak(data, habit["key"], habit["goal"])
+    return _limit_streak(data, habit["key"], habit["goal"])
+
+
+def _positive_streak(data: dict, key: str, goal: int) -> int:
+    """A day with no entry means the habit was not done, so any gap ends it."""
     streak = 0
     day = date.today() - timedelta(days=1)
     while True:
         d = day.isoformat()
         if d not in data or key not in data[d]:
             break
-        count = data[d][key]
-        met = count >= goal if higher else 0 <= count <= goal
-        if not met:
+        if data[d][key] < goal:
             break
         streak += 1
         day -= timedelta(days=1)
     return streak
+
+
+def _limit_streak(data: dict, key: str, goal: int) -> int:
+    """A day with no entry means the habit was not *broken*, so short gaps count.
+
+    See GAP_TOLERANCE_DAYS for why unlogged days are treated as clean and why
+    that stops after a week.
+    """
+    logged = [d for d, counts in data.items() if key in counts]
+    if not logged:
+        return 0
+    earliest = min(logged)
+
+    streak = 0
+    missing_run = 0
+    day = date.today() - timedelta(days=1)
+    while True:
+        d = day.isoformat()
+        if d < earliest:
+            break
+        if key in data.get(d, {}):
+            if data[d][key] > goal:
+                break
+            missing_run = 0
+        else:
+            missing_run += 1
+            if missing_run >= GAP_TOLERANCE_DAYS:
+                # Give back the quiet days credited on the way into this gap.
+                streak -= missing_run - 1
+                break
+        streak += 1
+        day -= timedelta(days=1)
+    return max(0, streak)
 
 
 def ensure_today(data: dict, habits: list[dict]) -> dict:
